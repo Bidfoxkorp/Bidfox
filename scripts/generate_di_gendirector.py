@@ -15,7 +15,11 @@ from docx.shared import Cm, Mm, Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-OUT_DIR = Path("/workspace/документы/кадровые")
+ROOT = Path(__file__).resolve().parents[1]
+OUT_DIR = ROOT / "документы" / "кадровые"
+ASSETS = Path(__file__).resolve().parent / "assets"
+LOGO_PATH = ASSETS / "bidfox-logo.png"
+BAR_PATH = ASSETS / "bidfox-bar.png"
 FONT = "Times New Roman"
 
 
@@ -174,34 +178,82 @@ def set_narrow_cell_margins(cell, top=40, bottom=40, left=60, right=60):
 
 
 def add_page_number(paragraph):
-    """Добавляет поле PAGE / NUMPAGES в колонтитул."""
+    """Поля PAGE / NUMPAGES в формате, который корректно обновляет Microsoft Word."""
     run = paragraph.add_run("Страница ")
     set_run_font(run, size=9, color=RGBColor(0x55, 0x55, 0x55))
 
-    def _field(instr: str):
-        r1 = paragraph.add_run()
-        set_run_font(r1, size=9, color=RGBColor(0x55, 0x55, 0x55))
+    def _field(instr: str, placeholder: str):
+        r_begin = paragraph.add_run()
+        set_run_font(r_begin, size=9, color=RGBColor(0x55, 0x55, 0x55))
         fld = OxmlElement("w:fldChar")
         fld.set(qn("w:fldCharType"), "begin")
-        r1._r.append(fld)
+        r_begin._r.append(fld)
 
-        r2 = paragraph.add_run()
-        set_run_font(r2, size=9, color=RGBColor(0x55, 0x55, 0x55))
+        r_instr = paragraph.add_run()
+        set_run_font(r_instr, size=9, color=RGBColor(0x55, 0x55, 0x55))
         instr_el = OxmlElement("w:instrText")
         instr_el.set(qn("xml:space"), "preserve")
         instr_el.text = f" {instr} "
-        r2._r.append(instr_el)
+        r_instr._r.append(instr_el)
 
-        r3 = paragraph.add_run()
-        set_run_font(r3, size=9, color=RGBColor(0x55, 0x55, 0x55))
+        r_sep = paragraph.add_run()
+        set_run_font(r_sep, size=9, color=RGBColor(0x55, 0x55, 0x55))
+        fld = OxmlElement("w:fldChar")
+        fld.set(qn("w:fldCharType"), "separate")
+        r_sep._r.append(fld)
+
+        r_text = paragraph.add_run(placeholder)
+        set_run_font(r_text, size=9, color=RGBColor(0x55, 0x55, 0x55))
+
+        r_end = paragraph.add_run()
+        set_run_font(r_end, size=9, color=RGBColor(0x55, 0x55, 0x55))
         fld = OxmlElement("w:fldChar")
         fld.set(qn("w:fldCharType"), "end")
-        r3._r.append(fld)
+        r_end._r.append(fld)
 
-    _field("PAGE")
+    _field("PAGE", "1")
     run = paragraph.add_run(" из ")
     set_run_font(run, size=9, color=RGBColor(0x55, 0x55, 0x55))
-    _field("NUMPAGES")
+    _field("NUMPAGES", "1")
+
+
+def set_word_compatibility(doc: Document):
+    """Настройки, чтобы файл открывался как обычный документ Microsoft Word."""
+    settings = doc.settings.element
+    zoom = settings.find(qn("w:zoom"))
+    if zoom is None:
+        zoom = OxmlElement("w:zoom")
+        settings.append(zoom)
+    zoom.set(qn("w:percent"), "100")
+
+    if settings.find(qn("w:updateFields")) is None:
+        update = OxmlElement("w:updateFields")
+        update.set(qn("w:val"), "true")
+        settings.append(update)
+
+    compat = settings.find(qn("w:compat"))
+    if compat is None:
+        compat = OxmlElement("w:compat")
+        settings.append(compat)
+    existing = {
+        el.get(qn("w:name")): el
+        for el in compat.findall(qn("w:compatSetting"))
+    }
+    needed = {
+        "compatibilityMode": ("http://schemas.microsoft.com/office/word", "15"),
+        "overrideTableStyleFontSizeAndJustification": (
+            "http://schemas.microsoft.com/office/word",
+            "1",
+        ),
+    }
+    for name, (uri, val) in needed.items():
+        el = existing.get(name)
+        if el is None:
+            el = OxmlElement("w:compatSetting")
+            compat.append(el)
+        el.set(qn("w:name"), name)
+        el.set(qn("w:uri"), uri)
+        el.set(qn("w:val"), val)
 
 
 def configure_document(doc: Document, title: str):
@@ -221,6 +273,7 @@ def configure_document(doc: Document, title: str):
     core.language = "ru-RU"
     core.subject = "Кадровый документ ООО «Бидфокс»"
     core.category = "Должностная инструкция"
+    set_word_compatibility(doc)
 
     styles = doc.styles["Normal"]
     styles.font.name = FONT
@@ -258,18 +311,32 @@ def configure_document(doc: Document, title: str):
 
 
 def add_letterhead(doc: Document, approval: bool = True):
-    table = doc.add_table(rows=1, cols=2 if approval else 1)
-    table.autofit = True
-    table.allow_autofit = True
+    cols = 3 if approval else 2
+    table = doc.add_table(rows=1, cols=cols)
+    table.autofit = False
+    table.allow_autofit = False
     set_table_borders(table, visible=False)
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    left = table.rows[0].cells[0]
-    left.width = Cm(11.0 if approval else 16.5)
 
-    p = left.paragraphs[0]
+    logo_cell = table.rows[0].cells[0]
+    info_cell = table.rows[0].cells[1]
+    logo_cell.width = Cm(3.4)
+    info_cell.width = Cm(7.8 if approval else 13.1)
+    set_narrow_cell_margins(logo_cell, top=0, bottom=0, left=0, right=80)
+    set_narrow_cell_margins(info_cell, top=0, bottom=0, left=40, right=40)
+
+    p_logo = logo_cell.paragraphs[0]
+    set_paragraph_format(p_logo, align=WD_ALIGN_PARAGRAPH.LEFT, first_line=0, space_after=0)
+    if LOGO_PATH.exists():
+        run = p_logo.add_run()
+        run.add_picture(str(LOGO_PATH), width=Cm(3.1))
+    else:
+        add_text(p_logo, "bidfox", size=12, bold=True)
+
+    p = info_cell.paragraphs[0]
     set_paragraph_format(p, align=WD_ALIGN_PARAGRAPH.LEFT, first_line=0, space_after=0)
     add_text(p, "ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ", size=9, bold=True, color=RGBColor(0x1A, 0x1A, 0x2E))
-    p2 = left.add_paragraph()
+    p2 = info_cell.add_paragraph()
     set_paragraph_format(p2, align=WD_ALIGN_PARAGRAPH.LEFT, first_line=0, space_before=0, space_after=2)
     add_text(p2, "«БИДФОКС»", size=16, bold=True, color=RGBColor(0x5B, 0x21, 0xB6))
 
@@ -281,13 +348,14 @@ def add_letterhead(doc: Document, approval: bool = True):
         "сайт: market.bidfox.ru",
     ]
     for line in requisites:
-        pr = left.add_paragraph()
+        pr = info_cell.add_paragraph()
         set_paragraph_format(pr, align=WD_ALIGN_PARAGRAPH.LEFT, first_line=0, space_after=0, line=1.0)
         add_text(pr, line, size=8, color=RGBColor(0x33, 0x33, 0x33))
 
     if approval:
-        right = table.rows[0].cells[1]
-        right.width = Cm(5.5)
+        right = table.rows[0].cells[2]
+        right.width = Cm(5.3)
+        set_narrow_cell_margins(right, top=0, bottom=0, left=40, right=0)
         p = right.paragraphs[0]
         set_paragraph_format(p, align=WD_ALIGN_PARAGRAPH.RIGHT, first_line=0, space_after=0)
         add_text(p, "УТВЕРЖДЕНА", size=11, bold=True)
@@ -303,18 +371,21 @@ def add_letterhead(doc: Document, approval: bool = True):
             set_paragraph_format(pr, align=WD_ALIGN_PARAGRAPH.RIGHT, first_line=0, space_after=0, line=1.05)
             add_text(pr, line, size=10)
 
-    # цветная линия под шапкой
-    line = doc.add_paragraph()
-    set_paragraph_format(line, first_line=0, space_before=6, space_after=8)
-    pPr = line._p.get_or_add_pPr()
-    pBdr = OxmlElement("w:pBdr")
-    bottom = OxmlElement("w:bottom")
-    bottom.set(qn("w:val"), "single")
-    bottom.set(qn("w:sz"), "18")
-    bottom.set(qn("w:space"), "1")
-    bottom.set(qn("w:color"), "7B2CBF")
-    pBdr.append(bottom)
-    pPr.append(pBdr)
+    bar = doc.add_paragraph()
+    set_paragraph_format(bar, first_line=0, space_before=6, space_after=8, align=WD_ALIGN_PARAGRAPH.LEFT)
+    if BAR_PATH.exists():
+        run = bar.add_run()
+        run.add_picture(str(BAR_PATH), width=Cm(16.5), height=Cm(0.18))
+    else:
+        pPr = bar._p.get_or_add_pPr()
+        pBdr = OxmlElement("w:pBdr")
+        bottom = OxmlElement("w:bottom")
+        bottom.set(qn("w:val"), "single")
+        bottom.set(qn("w:sz"), "18")
+        bottom.set(qn("w:space"), "1")
+        bottom.set(qn("w:color"), "7B2CBF")
+        pBdr.append(bottom)
+        pPr.append(pBdr)
 
 
 def add_signature_block(doc: Document, title: str, name: str = ""):
@@ -865,13 +936,22 @@ def build_protocol() -> Document:
 
 
 def main():
+    import shutil
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     di_path = OUT_DIR / "Должностная инструкция генерального директора ООО Бидфокс.docx"
     pr_path = OUT_DIR / "Протокол ОСУ об утверждении должностной инструкции генерального директора.docx"
     build_job_description().save(di_path)
     build_protocol().save(pr_path)
+    # Дублируем в корень репозитория — так файл сразу открывается в Word.
+    root_di = ROOT / di_path.name
+    root_pr = ROOT / pr_path.name
+    shutil.copy2(di_path, root_di)
+    shutil.copy2(pr_path, root_pr)
     print(di_path)
     print(pr_path)
+    print(root_di)
+    print(root_pr)
 
 
 if __name__ == "__main__":
